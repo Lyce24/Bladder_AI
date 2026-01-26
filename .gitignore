@@ -3,8 +3,15 @@
 /bladder_features
 /bladder_combined_features
 /visualizations
+/visualizations_V2
+
+/environment.json
+/extract_reqs.py
+
 /data
 */__pycache__
 /drafts
 
-/results
+/main.py
+/worktable.ipynb
+/src

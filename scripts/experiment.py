@@ -17,6 +17,9 @@ import torch
 import numpy as np
 from torch.utils.data import DataLoader
 from typing import Dict, Callable
+from torch.amp import autocast
+from utils.eval_utils import aggregate_metrics
+from contextlib import nullcontext
 
 def run_experiment(
     model_builder: Callable[[], torch.nn.Module],
@@ -43,9 +46,7 @@ def run_experiment(
     model_saving_path=None,
     precision=16,
     batch_size=1,
-    combine = "logits",  # "logits" | "probs"
-    final_strategy="refit_full",      # "ensemble" | "refit_full" | "best_fold"
-    topk_for_ensemble=None,         # None => use all folds; else use top-k by val score
+    final_strategy="refit_full",      # | "refit_full" | "best_fold"
     warmup_epochs=0,
     step_on_epochs=False,
     accum_steps=1,
@@ -112,15 +113,16 @@ def run_experiment(
     # --- Post-Processing ---
     oof = cv_results["oof"]
     C = oof["logits"].shape[1]
-    if optimal_threshold and C == 2:
-        p1 = oof_positive_probs(oof["logits"])
-        best_thr, best_j = tune_threshold_youden(oof["y"], p1)
-        print(f"\n=== Optimal Threshold (Youden's J): {best_thr} ===")
-        op_dict = op_metrics(oof["y"], p1, t=best_thr)
-        for k, v in op_dict.items():
-            print(f"[Optimal Threshold] {k}: {v:.4f}")
-    else:
-        best_thr = None
+    p1 = oof_positive_probs(oof["logits"])
+    best_thr, best_j = tune_threshold_youden(oof["y"], p1)
+    print(f"\n=== Optimal Threshold (Youden's J): {best_thr} ===")
+    
+    if not optimal_threshold:
+        best_thr = 0.5  # Default threshold if not tuning
+    
+    op_dict = op_metrics(oof["y"], p1, t=best_thr)
+    for k, v in op_dict.items():
+        print(f"[Optimal Threshold] {k}: {v:.4f}")
 
     # --- Final Model Evaluation ---
     print("\n=== Final Model Evaluation ===")
@@ -180,6 +182,74 @@ def run_experiment(
                              pin_memory=True,
                              worker_init_fn=_worker_init_fn, 
                              generator=torch.Generator().manual_seed(SEED))
+
+    test_metrics_folds = []
+    for model_weights in cv_results["fold_best_states"]:
+        new_model = model_builder().to(device)
+        missing_keys, unexpected_keys = new_model.load_state_dict(model_weights, strict=False)
+        if len(missing_keys) > 0:
+            print(f"Warning: Missing keys when loading state_dict: {missing_keys}")
+        if len(unexpected_keys) > 0:
+            print(f"Warning: Unexpected keys when loading state_dict: {unexpected_keys}")
+        
+        test_metrics_fold, _ = evaluate_classifier(
+            new_model, test_loader, device, class_weights, use_amp=use_amp, 
+            optimal_threshold=best_thr
+        )
+        test_metrics_folds.append(test_metrics_fold)
+    
+    # --- Ensemble Evaluation ---
+    print("\n=== Ensemble Evaluation (Mean Probability) ===")
+
+    all_probs = []  # List of [N, C] arrays, one per fold
+    y_true = None
+
+    for fold_idx, model_weights in enumerate(cv_results["fold_best_states"]):
+        fold_model = model_builder().to(device)
+        fold_model.load_state_dict(model_weights)
+        fold_model.eval()
+        
+        fold_probs = []
+        fold_labels = []
+        
+        with torch.no_grad():
+            amp_ctx = autocast(device_type=device.type, enabled=use_amp) if use_amp and device.type == 'cuda' else nullcontext()
+            with amp_ctx:
+                for bag, lab in test_loader:
+                    bag = bag.to(device, non_blocking=True)
+                    
+                    # Forward pass
+                    out = fold_model(bag)
+                    logits = out[0] if isinstance(out, (tuple, list)) else out
+                    probs = torch.softmax(logits, dim=-1)
+                    
+                    fold_probs.append(probs.cpu().numpy())
+                    fold_labels.append(lab.numpy())
+        
+        fold_probs = np.concatenate(fold_probs, axis=0)  # [N, C]
+        all_probs.append(fold_probs)
+        
+        if y_true is None:
+            y_true = np.concatenate(fold_labels, axis=0).ravel()
+
+    # Stack and compute mean probability
+    stacked_probs = np.stack(all_probs, axis=0)  # [K, N, C]
+    ensemble_probs = np.mean(stacked_probs, axis=0)  # [N, C]
+
+    # Evaluate ensemble
+    ensemble_metrics = aggregate_metrics(y_true, ensemble_probs, optimal_threshold=best_thr)
+
+    # Average metrics across folds + std
+    avg_test_metrics = {}
+    for k in test_metrics_folds[0].keys():
+        avg_test_metrics[k] = np.mean([fold_metrics[k] for fold_metrics in test_metrics_folds])
+        std_test_metrics = np.std([fold_metrics[k] for fold_metrics in test_metrics_folds])
+        print(f"[CV Average] {k}: {avg_test_metrics[k]:.4f} ± {std_test_metrics:.4f}")
+    
+
+    print("\n=== Ensemble Metrics ===")
+    for k, v in ensemble_metrics.items():
+        print(f"[Ensemble] {k}: {v:.4f}")
     
     # point estimate and confidence intervals
     test_metrics, _ = evaluate_classifier(

@@ -1,16 +1,19 @@
 import pandas as pd
 import torch
 import os
-from utils.train_utils import load_features_mmap, prepare_labels, logits_to_p1, probs_vector_from_p1, oof_positive_probs, tune_threshold_youden, op_metrics
+from utils.train_utils import load_features_mmap, prepare_labels
+from utils.eval_utils import (
+    logits_to_p1, probs_vector_from_p1, oof_positive_probs, tune_threshold_youden, op_metrics
+)
 from models.wsi_model import WSIModel
 from scripts.experiment import run_experiment
 from torch.amp import autocast
 
-df = pd.read_excel('./data/AI Bladder Cases_V25.xlsx', sheet_name='Test Samples')
+df = pd.read_excel('./data/BLCA.xlsx')
 available_wsi = []
 
-for file in os.listdir('./bladder_data'):
-    if file.endswith('.tiff'):
+for file in os.listdir('../BLCA_AI/thumbnails/'):
+    if file.endswith('.jpg'):
         available_wsi.append(file.split('.')[0])
 
 # only keep the WSI IDs that are available in the directory
@@ -22,8 +25,6 @@ df['Binary WHO 2022'] = df['WHO 2022'].apply(lambda x: 0 if x == 'low' else 1)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("Using device:", device)
 print("Number of samples:", len(df))
-
-major_dir = "./bladder_combined_features/"
 
 def run_one_experiment(task, 
                         mil,
@@ -39,6 +40,7 @@ def run_one_experiment(task,
                         save_dir=None,
                         verbose= True,
                         preloaded=True,
+                        optimal_threshold=False,
                         feature_dir=None):
     verbose = verbose
     precision = precision
@@ -130,14 +132,17 @@ def run_one_experiment(task,
                     step_on_epochs=step_on_epochs,
                     preloaded=preloaded,
                     feature_dir=feature_dir,
-                    optimal_threshold=True
+                    optimal_threshold=optimal_threshold
                 )
 
             oof = cv_results["oof"]
             y = oof["y"]
             p1 = oof_positive_probs(oof["logits"])
 
-            t_j,   _ = tune_threshold_youden(y, p1)
+            if optimal_threshold and n_classes == 2:
+                t_j, _ = tune_threshold_youden(y, p1)
+            else:
+                t_j = 0.5  # default threshold
 
             op_dict = op_metrics(y, p1, t=t_j)
 
@@ -228,33 +233,32 @@ def run_one_experiment(task,
 if __name__ == "__main__":
     tasks = ["Binary WHO 2022"] # tasks = ["Binary Stage N", "Binary Stage T", "Binary TNM Stage", "died_within_5_years", "MSI", "BRAF"]
 
-    # training_cohorts = [["SR"]]
-    lr_range = [5e-5] # 5e-5, 1e-04, 2e-04, 3e-4, 5e-4, 7e-4, 1e-3
-    wd_range = [5e-05, 5e-03, 1e-02] # [5e-05, 1e-04, 5e-04, 1e-03, 5e-03, 1e-02]
+    lr_range = [7e-3] # 5e-5, 1e-04, 2e-04, 3e-4, 5e-4, 7e-4, 1e-3
+    wd_range = [5e-3] # [5e-05, 1e-04, 5e-04, 1e-03, 5e-03, 1e-02]
     mils = ["ABMIL"] # ["ABMIL", "CLAM", "DSMIL", "TransMIL", "WIKGMIL", "Mean", "Max"]
     encoders = ["uni_v1"]
     
     train_df = pd.read_csv('./data/bladder_train_G1_G3.csv')
     test_df = pd.read_csv('./data/bladder_test_G2.csv')
 
-    for encoder in encoders:
-        feature_dir = f"{major_dir}/features_{encoder}"
-        preloaded_features, D, preloaded = load_features_mmap(df, feature_dir=feature_dir, id_col="De ID", verbose=True, precision=16)
-        for task in tasks:
-            for mil in mils:
-                print(f"Running experiment for task: {task} with MIL: {mil} and Encoder: {encoder})")
-                run_one_experiment(task = task,
-                                    mil=mil,
-                                    encoder=encoder,
-                                    D=D,
-                                    preloaded_features=preloaded_features,
-                                    train_df=train_df,
-                                    test_df=test_df,
-                                    lr_range=lr_range,
-                                    wd_range=wd_range,
-                                    device=device,
-                                    precision=16,
-                                    save_dir="./results/test_gs",
-                                    verbose=True,
-                                    preloaded=preloaded,
-                                    feature_dir=feature_dir)
+    major_dir = "../BLCA_AI/combined_features/wsi_processed_no_artifacts/features_uni_v1"
+
+    preloaded_features, D, preloaded = load_features_mmap(data_combined=df, feature_dir=major_dir, id_col="De ID", verbose=True, precision=16)
+    for task in tasks:
+        for mil in mils:
+            print(f"Running experiment for task: {task} with MIL: {mil} and Encoder: uni_v1")
+            run_one_experiment(task = task,
+                                mil=mil,
+                                encoder="uni_v1",
+                                D=D,
+                                preloaded_features=preloaded_features,
+                                train_df=train_df,
+                                test_df=test_df,
+                                lr_range=lr_range,
+                                wd_range=wd_range,
+                                device=device,
+                                precision=16,
+                                save_dir="./results/blca_no_artifacts_no_tj_v2",
+                                verbose=True,
+                                preloaded=preloaded,
+                                feature_dir=major_dir)

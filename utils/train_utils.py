@@ -38,9 +38,9 @@ def _avail_ram_bytes() -> int:
 # Feature Loading
 # -------------------
 def load_features_mmap(
-    data_combined,
     feature_dir: str,
-    id_col: str,
+    data_combined = None,
+    id_col=None,
     verbose: bool = True,
     precision: int = 32,
 ) -> Tuple[Dict[str, torch.Tensor | Tuple[int, int]], int]:
@@ -85,12 +85,15 @@ def load_features_mmap(
     D = int(metadata["feature_dim"])
 
     # --- Collect valid IDs ---
-    requested_ids = set(map(str, data_combined[id_col].unique().tolist()))
     available_ids = set(slides_meta.keys())
-    valid_ids = [sid for sid in requested_ids if sid in available_ids]
-    missing = len(requested_ids) - len(valid_ids)
-    if missing > 0 and verbose:
-        print(f"[load_features_mmap] Warning: {missing} requested slides not found in metadata; skipped.")
+    if data_combined is not None and id_col is not None:
+        requested_ids = set(map(str, data_combined[id_col].unique().tolist()))
+        valid_ids = [sid for sid in requested_ids if sid in available_ids]
+        missing = len(requested_ids) - len(valid_ids)
+        if missing > 0 and verbose:
+            print(f"[load_features_mmap] Warning: {missing} requested slides not found in metadata; skipped.")
+    else:
+        valid_ids = list(available_ids)
 
     # --- Compute total_patches & sanity checks ---
     # Prefer explicit metadata if provided; else infer from end_idx
@@ -133,7 +136,6 @@ def load_features_mmap(
     avail_bytes = _avail_ram_bytes()
 
     # Heuristic: keep at least 30% of free RAM as headroom
-    # Also avoid preloading if estimated size is > 60% of available RAM.
     preload_ok = (est_bytes > 0) and (est_bytes < 0.7 * avail_bytes)
 
     if verbose:

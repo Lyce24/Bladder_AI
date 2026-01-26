@@ -400,3 +400,17 @@ def op_metrics(y_true, p1, t=0.5):
     ppv  = precision_score(y_true, y_pred, zero_division=0)
     npv  = tn / (tn + fn + 1e-12)
     return dict(threshold=t, sensitivity=sens, specificity=spec, ppv=ppv, npv=npv)
+
+# --- helpers ---
+def logits_to_p1(logits: torch.Tensor) -> torch.Tensor:
+    """
+    Returns positive-class probability from logits.
+    Supports shapes [B], [B,1], or [B,2].
+    """
+    if logits.ndim == 1 or logits.size(-1) == 1:
+        return torch.sigmoid(logits.squeeze(-1))
+    else:
+        return torch.softmax(logits, dim=-1)[:, 1]
+
+def probs_vector_from_p1(p1: float) -> np.ndarray:
+    return np.array([1.0 - p1, p1], dtype=np.float32)

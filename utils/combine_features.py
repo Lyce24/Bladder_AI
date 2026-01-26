@@ -5,7 +5,7 @@ import json
 from tqdm import tqdm
 import torch
 
-def manage_feature(major_dir, aggregation, encoder: str, precision: int = 16, method: str = "mmap"):
+def manage_feature(project, major_dir, aggregation, encoder: str, precision: int = 16, method: str = "mmap"):
     """
     Manages the memory-mapped feature store. If a combined memory-mapped store
     does not exist, it converts all H5 files in the feature_dir into a new
@@ -18,18 +18,18 @@ def manage_feature(major_dir, aggregation, encoder: str, precision: int = 16, me
     for encoder in [encoder]:
         if encoder in ["uni_v1", "uni_v2", "gigapath", "resnet50", "kaiko-vitb16", "mSTAR", "vit-large_patch16_224"]:
             res, mag = 256, 20
-            feature_dir = f"{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
+            feature_dir = f"../{project}/{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
         elif encoder in ["hoptimus1", "virchow2", "phikon_v2"]:
             res, mag = 224, 20
-            feature_dir = f"{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
+            feature_dir = f"../{project}/{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
         elif encoder in ["conch_v15"]:
             res, mag = 512, 20
-            feature_dir = f"{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
+            feature_dir = f"../{project}/{major_dir}/{mag}x_{res}px_0px_overlap/features_{encoder}"
         elif encoder in ["titan", "feather"]:
             res, mag = 512, 20
-            feature_dir = f"{major_dir}/{mag}x_{res}px_0px_overlap/slide_features_{encoder}"
+            feature_dir = f"../{project}/{major_dir}/{mag}x_{res}px_0px_overlap/slide_features_{encoder}"
 
-    combined_feature_dir = f"./combined_features/{major_dir}/features_{encoder}"
+    combined_feature_dir = f"../{project}/combined_features/{major_dir}/features_{encoder}"
 
     if aggregation in ["mean", "max"]:
         static_aggregation_calculation(aggregation, feature_dir)
@@ -524,17 +524,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Process WSI features")
     parser.add_argument("-e", type=str, default="uni_v1", help="Encoder to use")
     parser.add_argument("-a", type=str, default="abmil", help="Aggregation method (mean, max, abmil)")
-    parser.add_argument("-p", type=int, default=16, help="Precision for memory-mapped files (16 or 32)")
-    parser.add_argument("-d", type=str, default="./bladder_features/", help="Major directory for features")
+    parser.add_argument("-d", type=str, default="wsi_processed_no_penmarks", help="Major directory for features")
     parser.add_argument("-m", type=str, default="mmap", help="Method to use (mmap or pt)")
+    parser.add_argument("-p", type=str, default="CRC_AI", help="Project name")
     args = parser.parse_args()
 
     # Loop through your encoders and run the conversion for each
 
     aggregation = args.a
     encoder = args.e
-    precision = args.p
     major_dir = args.d
     method = args.m
+    project = args.p
     print(f"\n--- Processing Encoder: {encoder} ---")
-    manage_feature(major_dir, aggregation, encoder, precision=precision, method=method)
+    manage_feature(project, major_dir, aggregation, encoder, precision=16, method=method)
